@@ -1,6 +1,13 @@
 # Modified from https://github.com/buaacyw/MeshAnything
 from transformers import AutoModelForCausalLM, AutoConfig, OPTConfig
-from transformers.models.opt.modeling_opt import OPTForCausalLM, OPTModel, OPTDecoder, OPTLearnedPositionalEmbedding, OPTDecoderLayer
+from transformers.models.opt.modeling_opt import (
+    OPTForCausalLM,
+    OPTModel,
+    OPTDecoder,
+    OPTLearnedPositionalEmbedding,
+    OPTDecoderLayer,
+    _prepare_4d_causal_attention_mask,
+)
 from typing import List, Optional, Tuple, Union
 from transformers.modeling_outputs import (
     CausalLMOutputWithPast,
@@ -295,6 +302,8 @@ class ShapeOPTDecoder(OPTDecoder):
         else:
             raise ValueError("You have to specify either decoder_input_ids or decoder_inputs_embeds")
 
+        batch_size = inputs_embeds.shape[0]
+        seq_length = inputs_embeds.shape[1]
         past_key_values_length = past_key_values[0][0].shape[2] if past_key_values is not None else 0
         # embed positions
         if self._use_flash_attention_2:
@@ -302,7 +311,20 @@ class ShapeOPTDecoder(OPTDecoder):
             assert attention_mask is not None
             causal_attention_mask = attention_mask if 0 in attention_mask else None
         else:
-            raise ValueError("Only flash_attention_2 is supported")
+            # 4d mask is passed through the layers
+            if attention_mask is None:
+                attention_mask = torch.ones(batch_size, seq_length + past_key_values_length, device=inputs_embeds.device)
+            elif attention_mask.shape[1] != seq_length + past_key_values_length:
+                raise ValueError(
+                    f"The provided attention mask has length {attention_mask.shape[1]}, but expected "
+                    f"{seq_length + past_key_values_length} (current+past tokens)"
+                )
+            causal_attention_mask = _prepare_4d_causal_attention_mask(
+                attention_mask,
+                (batch_size, seq_length),
+                inputs_embeds,
+                past_key_values_length,
+            )
 
         pos_embeds = self.embed_positions(attention_mask, past_key_values_length)
 
